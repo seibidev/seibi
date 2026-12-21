@@ -25,6 +25,16 @@ APPLY=0
 REQUIRE_SIGNED_COMMITS="${REQUIRE_SIGNED_COMMITS:-false}"
 REQUIRE_CODE_OWNER_REVIEW="${REQUIRE_CODE_OWNER_REVIEW:-false}"
 
+# Third-party actions the workflows use. GitHub-owned actions (actions/*,
+# github/*) are covered by github_owned_allowed. Keep in sync with
+# org-settings.sh and with the uses: lines in .github/workflows.
+ALLOWED_PATTERNS=(
+  "golangci/golangci-lint-action@*"
+  "ossf/scorecard-action@*"
+  "step-security/harden-runner@*"
+  "zizmorcore/zizmor-action@*"
+)
+
 # Job names from .github/workflows. A required check matches the job name.
 REQUIRED_CHECKS=(
   "Go: test"
@@ -41,6 +51,8 @@ REQUIRED_CHECKS=(
 
 API_VERSION="2022-11-28"
 FAILED=()
+PERMS_OK=0
+PRIOR_PERMS=""
 
 usage() {
   sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
@@ -51,7 +63,11 @@ while [[ $# -gt 0 ]]; do
     --apply) APPLY=1 ;;
     --dry-run) APPLY=0 ;;
     --repo)
-      [[ $# -ge 2 ]] || { echo "--repo needs owner/name" >&2; exit 2; }
+      if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
+        echo "--repo needs owner/name" >&2
+        usage >&2
+        exit 2
+      fi
       REPO="$2"
       shift
       ;;
@@ -78,9 +94,9 @@ for flag in "${REQUIRE_SIGNED_COMMITS}" "${REQUIRE_CODE_OWNER_REVIEW}"; do
     exit 2
   fi
 done
-for check in "${REQUIRED_CHECKS[@]}"; do
+for check in "${REQUIRED_CHECKS[@]}" "${ALLOWED_PATTERNS[@]}"; do
   if [[ "${check}" == *'"'* || "${check}" == *'\'* ]]; then
-    echo "check name must not contain quotes or backslashes: ${check}" >&2
+    echo "check and pattern names must not contain quotes or backslashes: ${check}" >&2
     exit 2
   fi
 done
@@ -136,6 +152,14 @@ checks_json() {
   printf '[%s]' "${out}"
 }
 
+patterns_json() {
+  local out="" pattern
+  for pattern in "${ALLOWED_PATTERNS[@]}"; do
+    out="${out:+${out},}\"${pattern}\""
+  done
+  printf '[%s]' "${out}"
+}
+
 # upsert_ruleset RULESET_NAME BODY: updates the ruleset with that name, or creates it.
 # Docs: https://docs.github.com/rest/repos/rules#create-a-repository-ruleset
 #       https://docs.github.com/rest/repos/rules#update-a-repository-ruleset
@@ -146,7 +170,7 @@ upsert_ruleset() {
     api POST "repos/${REPO}/rulesets" "${body}"
     return 0
   fi
-  id="$(gh api -H "X-GitHub-Api-Version: ${API_VERSION}" "repos/${REPO}/rulesets?includes_parents=false" --jq ".[] | select(.name == \"${rs_name}\") | .id")" || return 1
+  id="$(gh api -H "X-GitHub-Api-Version: ${API_VERSION}" "repos/${REPO}/rulesets?includes_parents=false" --paginate --jq ".[] | select(.name == \"${rs_name}\") | .id")" || return 1
   if [[ -n "${id}" ]]; then
     api PUT "repos/${REPO}/rulesets/${id}" "${body}"
   else
@@ -158,8 +182,10 @@ upsert_ruleset() {
 # Docs: https://docs.github.com/rest/repos/repos#update-a-repository
 # squash_merge_commit_message COMMIT_MESSAGES keeps each commit's Signed-off-by
 # line in the squash commit body; PR_TITLE alone would drop the DCO trail.
+# Web sign-off is set by org-settings.sh; once the org enforces it, the API
+# rejects the repo field with HTTP 422.
 repo_options() {
-  api PATCH "repos/${REPO}" '{"allow_squash_merge":true,"allow_merge_commit":false,"allow_rebase_merge":false,"allow_auto_merge":false,"allow_update_branch":true,"delete_branch_on_merge":true,"squash_merge_commit_title":"PR_TITLE","squash_merge_commit_message":"COMMIT_MESSAGES","has_wiki":false,"has_projects":false,"has_issues":true,"web_commit_signoff_required":true}'
+  api PATCH "repos/${REPO}" '{"allow_squash_merge":true,"allow_merge_commit":false,"allow_rebase_merge":false,"allow_auto_merge":false,"allow_update_branch":true,"delete_branch_on_merge":true,"squash_merge_commit_title":"PR_TITLE","squash_merge_commit_message":"COMMIT_MESSAGES","has_wiki":false,"has_projects":false,"has_issues":true}'
 }
 
 # The REST update call has no Discussions field, so use GraphQL updateRepository.
@@ -180,8 +206,73 @@ discussions() {
 # --- Actions -----------------------------------------------------------------
 # Docs: https://docs.github.com/rest/actions/permissions#set-github-actions-permissions-for-a-repository
 # sha_pinning_required makes GitHub reject any action not pinned to a full SHA.
+# allowed_actions selected matches the organization policy (org-settings.sh), and
+# keeps the repository restricted if it is ever moved or the org policy loosened.
 actions_permissions() {
-  api PUT "repos/${REPO}/actions/permissions" '{"enabled":true,"allowed_actions":"all","sha_pinning_required":true}'
+  if [[ "${APPLY}" -eq 1 ]]; then
+    if PRIOR_PERMS="$(gh api -H "X-GitHub-Api-Version: ${API_VERSION}" "repos/${REPO}/actions/permissions" --jq '"-F enabled=\(.enabled) -f allowed_actions=\(.allowed_actions) -F sha_pinning_required=\(.sha_pinning_required)"')"; then
+      echo "  current repo Actions policy (recovery below restores it): ${PRIOR_PERMS}"
+    else
+      PRIOR_PERMS=""
+      echo "  could not read the current policy; record it from Settings > Actions > General before going on" >&2
+    fi
+  fi
+  api PUT "repos/${REPO}/actions/permissions" '{"enabled":true,"allowed_actions":"selected","sha_pinning_required":true}' || return 1
+  PERMS_OK=1
+}
+
+# Docs: https://docs.github.com/rest/actions/permissions#set-allowed-actions-and-reusable-workflows-for-a-repository
+# Needs allowed_actions=selected first. patterns_allowed applies to public repositories.
+# While the org selects actions, the repo inherits the org allowlist and the PUT
+# is skipped. If the list in force fails the check, the repository blocks its own
+# CI until it is fixed or reset. Never treat a failure here as ignorable.
+allowed_actions() {
+  local current pattern missing=0
+  if [[ "${APPLY}" -eq 0 ]]; then
+    api PUT "repos/${REPO}/actions/permissions/selected-actions" "{\"github_owned_allowed\":true,\"verified_allowed\":false,\"patterns_allowed\":$(patterns_json)}"
+    echo "  gh api repos/${REPO}/actions/permissions/selected-actions   (apply checks github_owned_allowed true, verified_allowed false and all ${#ALLOWED_PATTERNS[@]} patterns)"
+    return 0
+  fi
+  if [[ "${PERMS_OK}" -ne 1 ]]; then
+    echo "  SKIPPED: the repository Actions permissions step failed, so the allowlist was not sent." >&2
+    echo "  ${REPO} was not switched to selected actions by this run; check Settings > Actions > General." >&2
+    return 1
+  fi
+  # When the org already selects actions, the repo inherits the org allowlist and
+  # the repo PUT answers 409; the read-back below still checks what is in force.
+  if [[ "$(gh api -H "X-GitHub-Api-Version: ${API_VERSION}" "orgs/${OWNER}/actions/permissions" --jq .allowed_actions 2>/dev/null)" == "selected" ]]; then
+    echo "  the organization sets the allowlist; checking the one in force"
+  elif ! api PUT "repos/${REPO}/actions/permissions/selected-actions" "{\"github_owned_allowed\":true,\"verified_allowed\":false,\"patterns_allowed\":$(patterns_json)}"; then
+    actions_lockout_warning "the allowlist PUT failed"
+    return 1
+  fi
+  if ! current="$(gh api -H "X-GitHub-Api-Version: ${API_VERSION}" "repos/${REPO}/actions/permissions/selected-actions" --jq '"github_owned_allowed=\(.github_owned_allowed)", "verified_allowed=\(.verified_allowed)", (.patterns_allowed[]?)')"; then
+    actions_lockout_warning "the allowlist could not be read back"
+    return 1
+  fi
+  for pattern in "github_owned_allowed=true" "verified_allowed=false" "${ALLOWED_PATTERNS[@]}"; do
+    if ! grep -Fxq -- "${pattern}" <<<"${current}"; then
+      echo "  missing or wrong in the allowlist read back: ${pattern}" >&2
+      missing=1
+    fi
+  done
+  if [[ "${missing}" -ne 0 ]]; then
+    actions_lockout_warning "the allowlist read back is incomplete or wrong"
+    return 1
+  fi
+  echo "  verified: github_owned_allowed true, verified_allowed false, all ${#ALLOWED_PATTERNS[@]} patterns present"
+}
+
+actions_lockout_warning() {
+  {
+    echo "  ERROR: ${1}. ${REPO} is now set to selected actions with no verified allowlist (its own or the organization's),"
+    echo "  so its own CI is likely blocked. Fix the cause and re-run, or restore the prior policy with:"
+    if [[ -n "${PRIOR_PERMS}" ]]; then
+      echo "    gh api --method PUT repos/${REPO}/actions/permissions ${PRIOR_PERMS}"
+    else
+      echo "    gh api --method PUT repos/${REPO}/actions/permissions -F enabled=true -f allowed_actions=all   # prior value unknown; this allows all actions"
+    fi
+  } >&2
 }
 
 # Docs: https://docs.github.com/rest/actions/permissions#set-default-workflow-permissions-for-a-repository
@@ -226,9 +317,10 @@ dependabot_security_updates() {
 
 # Docs: https://docs.github.com/rest/repos/repos#enable-immutable-releases
 #       https://docs.github.com/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository
-# Affects releases published after it is on. UNVERIFIED: availability on a Free org.
+# Affects releases published after it is on. Works on a Free org (seen 2026-12-21).
 immutable_releases() {
-  if [[ "${APPLY}" -eq 1 ]] && gh api -H "X-GitHub-Api-Version: ${API_VERSION}" "repos/${REPO}/immutable-releases" >/dev/null 2>&1; then
+  # The check answers 200 with {"enabled":false} when off, so read the field.
+  if [[ "${APPLY}" -eq 1 ]] && [[ "$(gh api -H "X-GitHub-Api-Version: ${API_VERSION}" "repos/${REPO}/immutable-releases" --jq .enabled 2>/dev/null)" == "true" ]]; then
     echo "  already enabled"
     return 0
   fi
@@ -279,7 +371,8 @@ labels() {
 
 step "Repository options: squash only, delete branch on merge, wiki and projects off" repo_options
 step "Discussions on (GraphQL)" discussions
-step "Actions: SHA pinning required" actions_permissions
+step "Actions: selected actions only, SHA pinning required" actions_permissions
+step "Actions: allowed third-party actions" allowed_actions
 step "Actions: read-only workflow token, cannot approve pull requests" workflow_token
 step "Actions: approval for all outside contributors" fork_approval
 step "Secret scanning" secret_scanning
@@ -296,7 +389,7 @@ step "Labels for Dependabot" labels
 echo
 cat <<'MANUAL'
 == Manual steps the API cannot do (see docs/maintainers/README.md)
-  - Org owner: turn on 2FA requirement for the org (Settings > Authentication security).
+  - Organization hardening (2FA requirement, member privileges, Actions policy) is org-settings.sh; run it first.
   - Code security: leave CodeQL default setup off; the repo uses its own workflow.
   - Create the 'release' environment with a required reviewer before the first release.
   - Confirm each setting in Settings after the first apply; the API reports success per call, not per plan limit.
