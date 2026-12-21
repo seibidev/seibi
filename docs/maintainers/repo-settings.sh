@@ -317,7 +317,7 @@ dependabot_security_updates() {
 
 # Docs: https://docs.github.com/rest/repos/repos#enable-immutable-releases
 #       https://docs.github.com/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository
-# Affects releases published after it is on. UNVERIFIED: availability on a Free org.
+# Affects releases published after it is on. Works on a Free org (seen 2026-12-21).
 immutable_releases() {
   # The check answers 200 with {"enabled":false} when off, so read the field.
   if [[ "${APPLY}" -eq 1 ]] && [[ "$(gh api -H "X-GitHub-Api-Version: ${API_VERSION}" "repos/${REPO}/immutable-releases" --jq .enabled 2>/dev/null)" == "true" ]]; then

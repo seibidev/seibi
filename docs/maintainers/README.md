@@ -136,7 +136,6 @@ Endpoint and field names were checked on 2026-12-21 against the GitHub REST Open
 
 Not confirmed:
 
-- Whether immutable releases are available on a Free organization. The endpoint exists. Plan limits are not stated in the API description.
 - The ruleset signed-commits rule is assumed to behave like the branch protection rule described on that page.
 - Whether the four-field private-repository fork body is accepted while `run_workflows_from_fork_pull_requests` is false.
 - How the organization Actions policy treats the organization's other (private) repository. The restrictions apply organization-wide, and `patterns_allowed` is documented as applying to public repositories, so a private repository's workflows that use actions outside the allowlist may stop running. After `--apply`, check one workflow run in each other repository.
