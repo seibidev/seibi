@@ -1,14 +1,62 @@
-# Maintainer notes: repository settings
+# Maintainer notes: organization and repository settings
 
-This page lists the GitHub settings that `seibidev/seibi` depends on and how to apply them. The script `repo-settings.sh` sets everything the API allows. Run it as a repository admin or organization owner.
+This page lists the GitHub settings that the `seibidev` organization and the `seibidev/seibi` repository depend on, and how to apply them. Two scripts apply the settings the API can set; a few API-capable settings are intentionally not scripted (see the section below), and some settings have no API at all:
+
+- `org-settings.sh` hardens the organization: who can create and fork repositories, the Actions policy, the sign-off rule.
+- `repo-settings.sh` configures the repository: merge methods, rulesets, security features, Actions.
+
+Both are dry runs by default and both need an organization owner.
+
+## Order
+
+1. Sign in with `gh auth login`, then add the scope the organization Actions calls need: `gh auth refresh -h github.com -s admin:org`.
+2. `docs/maintainers/org-settings.sh`, read the output, then `docs/maintainers/org-settings.sh --apply`.
+3. Do the manual organization steps the script prints (listed below).
+4. `docs/maintainers/repo-settings.sh`, read the output, then `docs/maintainers/repo-settings.sh --apply`.
+
+The organization goes first because its Actions policy sets the ceiling the repository policy sits under.
 
 ```sh
-docs/maintainers/repo-settings.sh            # dry run, the default: prints each call, sends nothing
+docs/maintainers/org-settings.sh             # dry run, the default: prints each call, sends nothing
+docs/maintainers/org-settings.sh --apply     # applies to seibidev
+docs/maintainers/org-settings.sh --org name  # another organization
+docs/maintainers/repo-settings.sh            # dry run
 docs/maintainers/repo-settings.sh --apply    # applies to seibidev/seibi
 docs/maintainers/repo-settings.sh --repo owner/name
 ```
 
-The dry run makes no network call. `--apply` needs the `gh` CLI, signed in with admin rights on the repository. The script is safe to run again: each call sets a value, and rulesets are updated by name. A failed step is reported at the end and does not stop the others.
+The dry runs make no network call. `--apply` needs the `gh` CLI, signed in as an owner. Both scripts are safe to run again: each call sets a value, and rulesets are updated by name. A failed step is reported at the end and does not stop the others.
+
+## Organization settings (`org-settings.sh`)
+
+| Setting | Value | Why |
+|---|---|---|
+| Repository creation | owner only (public, private and general flags all off) | No stray repositories under the organization's name. |
+| Base permission | none | Members see only what a team or repository grants. |
+| Forking private repositories | off | Private code stays where it is. |
+| Web commit sign-off | required | Commits made in the web editor get a `Signed-off-by` line. |
+| GitHub Pages by members | off | No unreviewed sites on the organization's domain. |
+| Actions policy | selected actions only, full commit SHA pinning required | Only the allowed actions run, and only at an immutable version. |
+| Allowed actions | Under `selected`, GitHub-owned actions and actions owned by the organization itself are also allowed, plus `golangci/golangci-lint-action@*`, `ossf/scorecard-action@*`, `step-security/harden-runner@*`, `zizmorcore/zizmor-action@*`; Marketplace verified creators not allowed | Exactly the third-party actions the workflows use. Add a pattern here and in `repo-settings.sh` in the same change that adds an action. |
+| Workflow token | read-only, cannot approve pull requests | Workflows ask for more per job. |
+| Fork pull request workflows (public repositories) | approval required for all outside contributors | A maintainer reads the diff, especially anything under `.github/workflows/`, before CI runs. |
+| Fork pull request workflows (private repositories) | do not run, no secrets or write tokens sent | The private repository takes no outside contributions. |
+
+### Manual organization steps
+
+The REST API has no endpoint for these. The script prints them at the end.
+
+1. Require two-factor authentication: Organization Settings, Authentication security, "Require two-factor authentication for everyone in the seibidev organization". Turn it on while every member already has 2FA, or they are removed.
+2. Member privileges, "Repository visibility change": untick "Allow members to change repository visibilities".
+3. Member privileges, "Repository deletion and transfer": untick "Allow members to delete or transfer repositories".
+4. Member privileges, "Repository issue deletion": untick "Allow members to delete issues".
+5. Member privileges, "Repository outside collaborators": leave "Allow repository administrators to invite outside collaborators" unticked.
+6. Organization Settings, Actions, General: confirm the policy reads "Allow seibidev, and select non-seibidev, actions and reusable workflows" with the four patterns above.
+7. Organization Settings, People: keep the owner list to the people who need it.
+
+The menu wording above is from memory of the GitHub UI and was not re-checked against the live pages. The settings themselves do exist.
+
+## Repository settings (`repo-settings.sh`)
 
 ## What it sets
 
@@ -21,12 +69,12 @@ The dry run makes no network call. `--apply` needs the `gh` CLI, signed in with 
 | Web commit sign-off | required | Commits made in the web editor get a `Signed-off-by` line. |
 | Discussions | on | Questions go there, not into issues. Set through GraphQL, because the REST update call has no field for it. |
 | Actions token | read-only, cannot approve pull requests | Workflows ask for more per job. |
-| Actions pinning | full commit SHA required | GitHub rejects any action that is not pinned. |
+| Actions policy | selected actions only (same list as the organization), full commit SHA required | GitHub rejects any action that is not allowed or not pinned. The API has no "inherit" value, so the repository carries its own copy; the stricter of the two applies. |
 | Fork pull request workflows | approval required for all outside contributors | A maintainer reads the diff, especially anything under `.github/workflows/`, before CI runs. |
 | Secret scanning, push protection, non-provider patterns | on | Catches leaked credentials before and after a push. |
 | Private vulnerability reporting | on | Matches `SECURITY.md`. |
 | Dependabot alerts and security updates | on | Version updates come from `.github/dependabot.yml`. |
-| Immutable releases | on | A published release and its tag cannot be changed. Applies to releases published after it is on. |
+| Immutable releases | on | A published release's tag and assets cannot be changed or deleted; the release title and notes can still be edited. Applies to releases published after it is on. |
 | Ruleset `main protection` | see below | |
 | Ruleset `release tags` | see below | |
 | Labels | `dependencies`, `go`, `ci` | `.github/dependabot.yml` uses them. Existing labels are left as they are. |
@@ -58,32 +106,41 @@ Applies to `refs/tags/v*`. Creation, update, deletion and non-fast-forward updat
 ## What needs an organization owner
 
 - Rulesets, Actions permissions and security settings need repository admin.
-- Organization-wide policies need an owner: the two-factor requirement, the organization Actions policy (it can only be stricter than the repository setting) and organization-level immutable releases.
+- Everything in `org-settings.sh` needs an owner, and the organization Actions calls need the `admin:org` token scope.
 - The bypass actor is `OrganizationAdmin`, so only owners can bypass.
 
-## What the API cannot do
+## What the API cannot do (repository)
 
-Do these by hand in the GitHub UI:
+The API can do the first two, but they are not scripted here. Do all three in the GitHub UI:
 
-1. Leave CodeQL default setup off. The repository runs CodeQL from its own workflow, and both at once make the upload fail.
-2. Create the `release` environment with a required reviewer before the first release. Environment protection rules on a Free organization work only on public repositories.
-3. Require two-factor authentication for the organization (Settings, Authentication security).
-4. After the first `--apply`, open Settings and check each item. The API reports success per call, not whether the plan includes the feature.
+1. Leave CodeQL default setup off. The repository runs CodeQL from its own workflow, and both at once make the upload fail. The API can set it (`PATCH /repos/{owner}/{repo}/code-scanning/default-setup` with `state: not-configured`); it is not scripted here.
+2. Create the `release` environment with a required reviewer before the first release. The API can do it (`PUT /repos/{owner}/{repo}/environments/{name}`), but it needs the reviewer's numeric id, so it is not scripted here. Environment protection rules on a Free organization work only on public repositories.
+3. After the first `--apply`, open Settings and check each item. The API reports success per call, not whether the plan includes the feature.
 
-## While the repository is private
+## The repository is public
 
-Several settings need a public repository or GitHub code security features, and the script will report them as failed until then:
+The repository has been public since 2026-12-21, so all ten required checks stay in `REQUIRED_CHECKS`, including `Security: CodeQL (Go)` and `Security: dependency review`. Private vulnerability reporting, secret scanning, push protection and non-provider patterns are available to public repositories. The OpenSSF Scorecard job runs on pushes to `main` and on a schedule.
 
-- Private vulnerability reporting is for public repositories.
-- CodeQL results and dependency review need code security on a private repository. Until the repository is public, `Security: CodeQL (Go)` and `Security: dependency review` can fail on pull requests. Either make the repository public first, or leave those two out of `REQUIRED_CHECKS` until then.
-- Secret scanning, push protection and non-provider patterns are free on public repositories.
-- The OpenSSF Scorecard job skips itself while the repository is private, because `publish_results` is valid only on public repositories.
+## Maintainer account security
+
+The organization is only as safe as the accounts that own it.
+
+- Two-factor authentication on every owner account, with a passkey or a hardware security key. Avoid SMS. Keep recovery codes offline.
+- No broad long-lived tokens. Prefer the `gh auth login` browser flow. If a token is unavoidable, use a fine-grained token with one repository, the least permissions and a short expiry. Do not keep a classic token with `repo` or `admin:org` scope; run `gh auth refresh -s admin:org` for the org script, then `gh auth refresh -h github.com -r admin:org` to drop the scope.
+- Sign commits with an SSH signing key: `git config gpg.format ssh`, `git config user.signingkey ~/.ssh/<key>.pub`, `git config commit.gpgsign true`, then add the same public key to GitHub as a signing key (Settings, SSH and GPG keys, New SSH key, type Signing Key). Signing is separate from the DCO sign-off.
+- Review Settings, Applications and Settings, SSH and GPG keys now and then, and revoke what you do not recognize.
+- Keep the organization owner list short, and use a separate account for day-to-day work if more people ever join.
 
 ## Checked against the docs
 
-Endpoint and field names were checked on 2026-12-21 against the GitHub REST OpenAPI description (`github/rest-api-description`) and the GraphQL schema. The REST pages are under https://docs.github.com/rest/repos/repos, https://docs.github.com/rest/repos/rules and https://docs.github.com/rest/actions/permissions. The signed-commits behavior comes from https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches.
+Endpoint and field names were checked on 2026-12-21 against the GitHub REST OpenAPI description (`github/rest-api-description`) and the GraphQL schema. The REST pages are under https://docs.github.com/rest/orgs/orgs, https://docs.github.com/rest/repos/repos, https://docs.github.com/rest/repos/rules and https://docs.github.com/rest/actions/permissions. The signed-commits behavior comes from https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches.
 
 Not confirmed:
 
 - Whether immutable releases and non-provider patterns are available on a Free organization. The endpoints exist. Plan limits are not stated in the API description.
 - The ruleset signed-commits rule is assumed to behave like the branch protection rule described on that page.
+- The organization calls were not run, not even as reads, because the signed-in token lacked `admin:org`. Whether `members_can_create_repositories` and the two granular flags can be sent together is untested.
+- Whether the four-field private-repository fork body is accepted while `run_workflows_from_fork_pull_requests` is false.
+- Whether the repository `selected-actions` call is accepted while the organization policy is enforced. The script reads the allowlist back after the call; if the call or the check fails, it reports an error that the repository may block its own CI and prints the command that resets it to `allowed_actions=all`.
+- How the organization Actions policy treats the organization's other (private) repository. The restrictions apply organization-wide, and `patterns_allowed` is documented as applying to public repositories, so a private repository's workflows that use actions outside the allowlist may stop running. After `--apply`, check one workflow run in each other repository.
+- The exact UI menu wording in the manual steps.
