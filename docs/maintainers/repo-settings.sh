@@ -1,0 +1,314 @@
+#!/usr/bin/env bash
+# Applies the GitHub repository settings described in docs/maintainers/README.md.
+#
+# Default is a dry run: it prints every gh command and JSON body and makes no
+# network call. Nothing changes until you pass --apply.
+#
+#   docs/maintainers/repo-settings.sh              dry run
+#   docs/maintainers/repo-settings.sh --apply      apply to seibidev/seibi
+#   docs/maintainers/repo-settings.sh --repo o/r   target another repository
+#
+# Needs: gh (authenticated as an org owner or repo admin). Safe to re-run:
+# every call sets a value, and rulesets are updated by name.
+#
+# Endpoint and field names were checked on 2026-12-21 against the GitHub REST
+# OpenAPI description (github/rest-api-description, api.github.com.json) and the
+# GraphQL schema (https://docs.github.com/public/fpt/schema.docs.graphql).
+# Each call below carries its REST docs URL. Anything not confirmed is marked
+# UNVERIFIED.
+set -euo pipefail
+
+REPO="seibidev/seibi"
+APPLY=0
+
+# Optional hardening, off by default. See README.md for the tradeoffs.
+REQUIRE_SIGNED_COMMITS="${REQUIRE_SIGNED_COMMITS:-false}"
+REQUIRE_CODE_OWNER_REVIEW="${REQUIRE_CODE_OWNER_REVIEW:-false}"
+
+# Job names from .github/workflows. A required check matches the job name.
+REQUIRED_CHECKS=(
+  "Go: test"
+  "Go: lint"
+  "Go: govulncheck"
+  "Security: CodeQL (Go)"
+  "Security: dependency review"
+  "Security: gitleaks"
+  "Security: go-licenses"
+  "CI: actionlint"
+  "CI: zizmor"
+  "CI: DCO sign-off"
+)
+
+API_VERSION="2022-11-28"
+FAILED=()
+
+usage() {
+  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --apply) APPLY=1 ;;
+    --dry-run) APPLY=0 ;;
+    --repo)
+      [[ $# -ge 2 ]] || { echo "--repo needs owner/name" >&2; exit 2; }
+      REPO="$2"
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "unknown argument: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+if [[ ! "${REPO}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+  echo "invalid repository: ${REPO}" >&2
+  exit 2
+fi
+for flag in "${REQUIRE_SIGNED_COMMITS}" "${REQUIRE_CODE_OWNER_REVIEW}"; do
+  if [[ "${flag}" != "true" && "${flag}" != "false" ]]; then
+    echo "REQUIRE_* variables must be true or false" >&2
+    exit 2
+  fi
+done
+for check in "${REQUIRED_CHECKS[@]}"; do
+  if [[ "${check}" == *'"'* || "${check}" == *'\'* ]]; then
+    echo "check name must not contain quotes or backslashes: ${check}" >&2
+    exit 2
+  fi
+done
+
+OWNER="${REPO%%/*}"
+NAME="${REPO##*/}"
+
+if [[ "${APPLY}" -eq 1 ]]; then
+  command -v gh >/dev/null || { echo "gh is required with --apply" >&2; exit 1; }
+  gh auth status >/dev/null 2>&1 || { echo "gh is not authenticated" >&2; exit 1; }
+  echo "APPLY: changing settings on ${REPO}"
+else
+  echo "DRY RUN: nothing is sent. Pass --apply to change ${REPO}."
+fi
+
+# api METHOD PATH [JSON_BODY]
+api() {
+  local method="$1" path="$2" body="${3:-}"
+  if [[ "${APPLY}" -eq 0 ]]; then
+    if [[ -n "${body}" ]]; then
+      echo "  gh api --method ${method} ${path} --input -"
+      echo "  ${body}"
+    else
+      echo "  gh api --method ${method} ${path}"
+    fi
+    return 0
+  fi
+  if [[ -n "${body}" ]]; then
+    printf '%s' "${body}" | gh api --method "${method}" -H "X-GitHub-Api-Version: ${API_VERSION}" "${path}" --input - >/dev/null
+  else
+    gh api --method "${method}" -H "X-GitHub-Api-Version: ${API_VERSION}" "${path}" >/dev/null
+  fi
+}
+
+# step LABEL COMMAND [ARGS...]: runs one setting and records a failure
+# instead of stopping, so one unavailable feature does not block the rest.
+step() {
+  local label="$1"
+  shift
+  echo
+  echo "== ${label}"
+  if ! "$@"; then
+    echo "  FAILED: ${label}" >&2
+    FAILED+=("${label}")
+  fi
+}
+
+checks_json() {
+  local out="" check
+  for check in "${REQUIRED_CHECKS[@]}"; do
+    out="${out:+${out},}{\"context\":\"${check}\"}"
+  done
+  printf '[%s]' "${out}"
+}
+
+# upsert_ruleset RULESET_NAME BODY: updates the ruleset with that name, or creates it.
+# Docs: https://docs.github.com/rest/repos/rules#create-a-repository-ruleset
+#       https://docs.github.com/rest/repos/rules#update-a-repository-ruleset
+upsert_ruleset() {
+  local rs_name="$1" body="$2" id
+  if [[ "${APPLY}" -eq 0 ]]; then
+    echo "  (apply looks up a ruleset named '${rs_name}' first: PUT /repos/${REPO}/rulesets/<id> if it exists, POST otherwise)"
+    api POST "repos/${REPO}/rulesets" "${body}"
+    return 0
+  fi
+  id="$(gh api -H "X-GitHub-Api-Version: ${API_VERSION}" "repos/${REPO}/rulesets?includes_parents=false" --jq ".[] | select(.name == \"${rs_name}\") | .id")" || return 1
+  if [[ -n "${id}" ]]; then
+    api PUT "repos/${REPO}/rulesets/${id}" "${body}"
+  else
+    api POST "repos/${REPO}/rulesets" "${body}"
+  fi
+}
+
+# --- Repository options ------------------------------------------------------
+# Docs: https://docs.github.com/rest/repos/repos#update-a-repository
+# squash_merge_commit_message COMMIT_MESSAGES keeps each commit's Signed-off-by
+# line in the squash commit body; PR_TITLE alone would drop the DCO trail.
+repo_options() {
+  api PATCH "repos/${REPO}" '{"allow_squash_merge":true,"allow_merge_commit":false,"allow_rebase_merge":false,"allow_auto_merge":false,"allow_update_branch":true,"delete_branch_on_merge":true,"squash_merge_commit_title":"PR_TITLE","squash_merge_commit_message":"COMMIT_MESSAGES","has_wiki":false,"has_projects":false,"has_issues":true,"web_commit_signoff_required":true}'
+}
+
+# The REST update call has no Discussions field, so use GraphQL updateRepository.
+# Docs: https://docs.github.com/en/graphql/reference/mutations#updaterepository
+discussions() {
+  local mutation='mutation($id: ID!) { updateRepository(input: {repositoryId: $id, hasDiscussionsEnabled: true}) { repository { hasDiscussionsEnabled } } }'
+  local lookup='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { id } }'
+  if [[ "${APPLY}" -eq 0 ]]; then
+    echo "  gh api graphql -f query='${lookup}' -f owner=${OWNER} -f name=${NAME} --jq .data.repository.id"
+    echo "  gh api graphql -f query='${mutation}' -f id=<repository-id>"
+    return 0
+  fi
+  local id
+  id="$(gh api graphql -f query="${lookup}" -f owner="${OWNER}" -f name="${NAME}" --jq .data.repository.id)" || return 1
+  gh api graphql -f query="${mutation}" -f id="${id}" >/dev/null
+}
+
+# --- Actions -----------------------------------------------------------------
+# Docs: https://docs.github.com/rest/actions/permissions#set-github-actions-permissions-for-a-repository
+# sha_pinning_required makes GitHub reject any action not pinned to a full SHA.
+actions_permissions() {
+  api PUT "repos/${REPO}/actions/permissions" '{"enabled":true,"allowed_actions":"all","sha_pinning_required":true}'
+}
+
+# Docs: https://docs.github.com/rest/actions/permissions#set-default-workflow-permissions-for-a-repository
+workflow_token() {
+  api PUT "repos/${REPO}/actions/permissions/workflow" '{"default_workflow_permissions":"read","can_approve_pull_request_reviews":false}'
+}
+
+# Docs: https://docs.github.com/rest/actions/permissions#set-fork-pr-contributor-approval-permissions-for-a-repository
+fork_approval() {
+  api PUT "repos/${REPO}/actions/permissions/fork-pr-contributor-approval" '{"approval_policy":"all_external_contributors"}'
+}
+
+# --- Security features -------------------------------------------------------
+# Docs: https://docs.github.com/rest/repos/repos#update-a-repository (security_and_analysis)
+# One call per feature, so a feature that is unavailable does not block the others.
+secret_scanning() {
+  api PATCH "repos/${REPO}" '{"security_and_analysis":{"secret_scanning":{"status":"enabled"}}}'
+}
+push_protection() {
+  api PATCH "repos/${REPO}" '{"security_and_analysis":{"secret_scanning_push_protection":{"status":"enabled"}}}'
+}
+non_provider_patterns() {
+  # UNVERIFIED: plan availability on a Free org public repo. The field exists in the API.
+  api PATCH "repos/${REPO}" '{"security_and_analysis":{"secret_scanning_non_provider_patterns":{"status":"enabled"}}}'
+}
+
+# Docs: https://docs.github.com/rest/repos/repos#enable-private-vulnerability-reporting-for-a-repository
+# Public repositories only: the call answers 422 while the repo is private.
+private_vuln_reporting() {
+  api PUT "repos/${REPO}/private-vulnerability-reporting"
+}
+
+# Docs: https://docs.github.com/rest/repos/repos#enable-vulnerability-alerts
+dependabot_alerts() {
+  api PUT "repos/${REPO}/vulnerability-alerts"
+}
+
+# Docs: https://docs.github.com/rest/repos/repos#enable-dependabot-security-updates
+dependabot_security_updates() {
+  api PUT "repos/${REPO}/automated-security-fixes"
+}
+
+# Docs: https://docs.github.com/rest/repos/repos#enable-immutable-releases
+#       https://docs.github.com/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository
+# Affects releases published after it is on. UNVERIFIED: availability on a Free org.
+immutable_releases() {
+  if [[ "${APPLY}" -eq 1 ]] && gh api -H "X-GitHub-Api-Version: ${API_VERSION}" "repos/${REPO}/immutable-releases" >/dev/null 2>&1; then
+    echo "  already enabled"
+    return 0
+  fi
+  api PUT "repos/${REPO}/immutable-releases"
+}
+
+# --- Rulesets ----------------------------------------------------------------
+# Docs: https://docs.github.com/rest/repos/rules#create-a-repository-ruleset
+# Bypass: OrganizationAdmin (the org owner) is the only actor. On main the mode
+# is pull_request, so the owner can merge a pull request past a failing rule but
+# cannot push straight to main.
+main_ruleset() {
+  local rules='{"type":"deletion"},{"type":"non_fast_forward"},{"type":"required_linear_history"}'
+  rules="${rules},{\"type\":\"pull_request\",\"parameters\":{\"required_approving_review_count\":0,\"dismiss_stale_reviews_on_push\":true,\"require_code_owner_review\":${REQUIRE_CODE_OWNER_REVIEW},\"require_last_push_approval\":false,\"required_review_thread_resolution\":true,\"allowed_merge_methods\":[\"squash\"]}}"
+  rules="${rules},{\"type\":\"required_status_checks\",\"parameters\":{\"strict_required_status_checks_policy\":true,\"required_status_checks\":$(checks_json)}}"
+  if [[ "${REQUIRE_SIGNED_COMMITS}" == "true" ]]; then
+    rules="${rules},{\"type\":\"required_signatures\"}"
+  fi
+  upsert_ruleset "main protection" "{\"name\":\"main protection\",\"target\":\"branch\",\"enforcement\":\"active\",\"bypass_actors\":[{\"actor_id\":1,\"actor_type\":\"OrganizationAdmin\",\"bypass_mode\":\"pull_request\"}],\"conditions\":{\"ref_name\":{\"include\":[\"refs/heads/main\"],\"exclude\":[]}},\"rules\":[${rules}]}"
+}
+
+# Tags: no one but an org owner can move or delete a v* tag, and only the owner can create one.
+# bypass_mode pull_request does not apply to tags, so the owner bypass is always.
+tag_ruleset() {
+  upsert_ruleset "release tags" '{"name":"release tags","target":"tag","enforcement":"active","bypass_actors":[{"actor_id":1,"actor_type":"OrganizationAdmin","bypass_mode":"always"}],"conditions":{"ref_name":{"include":["refs/tags/v*"],"exclude":[]}},"rules":[{"type":"creation"},{"type":"update","parameters":{"update_allows_fetch_and_merge":false}},{"type":"deletion"},{"type":"non_fast_forward"}]}'
+}
+
+# --- Labels used by .github/dependabot.yml (existing labels are never changed) --
+labels() {
+  local spec label color desc existing=""
+  if [[ "${APPLY}" -eq 1 ]]; then
+    existing="$(gh label list --repo "${REPO}" --limit 200 --json name --jq '.[].name')" || return 1
+  fi
+  for spec in "dependencies|0366d6|Dependency updates" "go|00add8|Go code" "ci|ededed|CI and workflows"; do
+    label="${spec%%|*}"
+    color="${spec#*|}"
+    desc="${color#*|}"
+    color="${color%%|*}"
+    if [[ "${APPLY}" -eq 0 ]]; then
+      echo "  create label ${label} (${color}, '${desc}') in ${REPO} unless it exists"
+    elif grep -Fixq -- "${label}" <<<"${existing}"; then
+      echo "  label ${label} exists, left as is"
+    else
+      gh label create "${label}" --repo "${REPO}" --color "${color}" --description "${desc}" >/dev/null || return 1
+    fi
+  done
+}
+
+step "Repository options: squash only, delete branch on merge, wiki and projects off" repo_options
+step "Discussions on (GraphQL)" discussions
+step "Actions: SHA pinning required" actions_permissions
+step "Actions: read-only workflow token, cannot approve pull requests" workflow_token
+step "Actions: approval for all outside contributors" fork_approval
+step "Secret scanning" secret_scanning
+step "Secret scanning push protection" push_protection
+step "Secret scanning non-provider patterns" non_provider_patterns
+step "Private vulnerability reporting" private_vuln_reporting
+step "Dependabot alerts" dependabot_alerts
+step "Dependabot security updates" dependabot_security_updates
+step "Immutable releases" immutable_releases
+step "Ruleset: main" main_ruleset
+step "Ruleset: v* tags" tag_ruleset
+step "Labels for Dependabot" labels
+
+echo
+cat <<'MANUAL'
+== Manual steps the API cannot do (see docs/maintainers/README.md)
+  - Org owner: turn on 2FA requirement for the org (Settings > Authentication security).
+  - Code security: leave CodeQL default setup off; the repo uses its own workflow.
+  - Create the 'release' environment with a required reviewer before the first release.
+  - Confirm each setting in Settings after the first apply; the API reports success per call, not per plan limit.
+MANUAL
+
+if [[ "${#FAILED[@]}" -gt 0 ]]; then
+  echo
+  echo "These steps failed and need a look:" >&2
+  printf '  - %s\n' "${FAILED[@]}" >&2
+  exit 1
+fi
+if [[ "${APPLY}" -eq 0 ]]; then
+  echo
+  echo "Dry run complete. Re-run with --apply to make these changes."
+fi
