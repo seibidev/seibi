@@ -1,6 +1,6 @@
 # 0002. Checks are written in CEL
 
-Status: proposed
+Status: accepted
 Date: 2026-12-21
 
 ## Context
