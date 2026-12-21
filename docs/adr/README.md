@@ -12,3 +12,4 @@ Format:
 ## Index
 
 - [0001](0001-seibi-is-open-source.md): Seibi is open source
+- [0002](0002-checks-are-cel.md): Checks are written in CEL
