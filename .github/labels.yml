@@ -1,0 +1,34 @@
+# Label set for seibidev/seibi, applied by docs/maintainers/repo-settings.sh.
+# Keep one label per line in exactly this shape: name, color (6 hex digits, no #),
+# description (100 characters or fewer, no double quotes). The script reads it
+# line by line, so do not reformat it. Labels not listed here are deleted on --apply.
+labels:
+  # type
+  - { name: "bug", color: "d73a4a", description: "Something is broken" }
+  - { name: "enhancement", color: "a2eeef", description: "New feature or improvement" }
+  - { name: "new-check", color: "0e8a16", description: "Request for a new check" }
+  - { name: "documentation", color: "0075ca", description: "Docs are missing, wrong or unclear" }
+  - { name: "question", color: "d876e3", description: "A question about using Seibi" }
+  # area
+  - { name: "area/engine", color: "c5def5", description: "Check engine and its sandbox" }
+  - { name: "area/collector", color: "c5def5", description: "Reading data from cloud provider APIs" }
+  - { name: "area/catalog", color: "c5def5", description: "The catalog of checks and framework mappings" }
+  - { name: "area/cli", color: "c5def5", description: "Commands, flags and output" }
+  - { name: "area/ci", color: "c5def5", description: "Workflows and release pipeline" }
+  - { name: "area/docs", color: "c5def5", description: "Documentation and the docs site" }
+  # provider
+  - { name: "provider/aws", color: "ff9900", description: "Amazon Web Services" }
+  # status
+  - { name: "needs-triage", color: "e99695", description: "Waiting for the maintainer to look at it" }
+  - { name: "needs-info", color: "fef2c0", description: "Waiting for more details from the reporter" }
+  - { name: "accepted", color: "0e8a16", description: "Confirmed and open for work" }
+  - { name: "blocked", color: "b60205", description: "Cannot move until something else happens" }
+  # community
+  - { name: "good first issue", color: "7057ff", description: "A good place to start contributing" }
+  - { name: "help wanted", color: "008672", description: "The maintainer would welcome a contribution" }
+  # special
+  - { name: "security", color: "ee0701", description: "Security hardening or a fixed vulnerability" }
+  - { name: "dependencies", color: "0366d6", description: "Dependency updates" }
+  - { name: "ai-assisted", color: "1d76db", description: "The change was written with an AI assistant" }
+  # applied by .github/dependabot.yml
+  - { name: "go", color: "00add8", description: "Go code and modules" }

@@ -11,6 +11,6 @@
 
 ## AI assistance
 
-- [ ] No AI assistant wrote or substantially shaped this change
-- [ ] An AI assistant helped (tool and what it did): ______
-- [ ] I understand every change here and can explain it without the assistant
+Seibi is written with AI coding assistants (see README). Mark this box if your change was AI-assisted.
+
+- [ ] This change was AI-assisted

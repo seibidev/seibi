@@ -25,6 +25,6 @@ updates:
     groups:
       github-actions:
         patterns: ['*']
-    labels: [dependencies, ci]
+    labels: [dependencies, area/ci]
     commit-message:
       prefix: 'ci'
