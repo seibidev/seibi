@@ -66,12 +66,11 @@ The menu wording above is from memory of the GitHub UI and was not re-checked ag
 | Squash commit | title from the PR title, body from the commit messages | The body keeps each `Signed-off-by` line, so the DCO trail survives the squash. |
 | Delete branch on merge | on | No stale branches. |
 | Wiki, Projects | off | Docs live in the repo. |
-| Web commit sign-off | required | Commits made in the web editor get a `Signed-off-by` line. |
 | Discussions | on | Questions go there, not into issues. Set through GraphQL, because the REST update call has no field for it. |
 | Actions token | read-only, cannot approve pull requests | Workflows ask for more per job. |
-| Actions policy | selected actions only (same list as the organization), full commit SHA required | GitHub rejects any action that is not allowed or not pinned. The API has no "inherit" value, so the repository carries its own copy; the stricter of the two applies. |
+| Actions policy | selected actions only, full commit SHA required; the allowlist is the organization's | GitHub rejects any action that is not allowed or not pinned. While the organization selects actions, the repository inherits its allowlist and GitHub refuses a repository copy (HTTP 409), so the script only reads the list in force back and checks it. Web commit sign-off is inherited the same way from the organization. |
 | Fork pull request workflows | approval required for all outside contributors | A maintainer reads the diff, especially anything under `.github/workflows/`, before CI runs. |
-| Secret scanning, push protection, non-provider patterns | on | Catches leaked credentials before and after a push. |
+| Secret scanning, push protection | on | Catches leaked credentials before and after a push. Non-provider patterns are requested too, but stay off on a Free organization (seen 2026-12-21: the call succeeds and the status reads disabled). |
 | Private vulnerability reporting | on | Matches `SECURITY.md`. |
 | Dependabot alerts and security updates | on | Version updates come from `.github/dependabot.yml`. |
 | Immutable releases | on | A published release's tag and assets cannot be changed or deleted; the release title and notes can still be edited. Applies to releases published after it is on. |
@@ -119,7 +118,7 @@ The API can do the first two, but they are not scripted here. Do all three in th
 
 ## The repository is public
 
-The repository has been public since 2026-12-21, so all ten required checks stay in `REQUIRED_CHECKS`, including `Security: CodeQL (Go)` and `Security: dependency review`. Private vulnerability reporting, secret scanning, push protection and non-provider patterns are available to public repositories. The OpenSSF Scorecard job runs on pushes to `main` and on a schedule.
+The repository has been public since 2026-12-21, so all ten required checks stay in `REQUIRED_CHECKS`, including `Security: CodeQL (Go)` and `Security: dependency review`. Private vulnerability reporting, secret scanning and push protection are available to public repositories. The OpenSSF Scorecard job runs on pushes to `main` and on a schedule.
 
 ## Maintainer account security
 
@@ -137,10 +136,8 @@ Endpoint and field names were checked on 2026-12-21 against the GitHub REST Open
 
 Not confirmed:
 
-- Whether immutable releases and non-provider patterns are available on a Free organization. The endpoints exist. Plan limits are not stated in the API description.
+- Whether immutable releases are available on a Free organization. The endpoint exists. Plan limits are not stated in the API description.
 - The ruleset signed-commits rule is assumed to behave like the branch protection rule described on that page.
-- The organization calls were not run, not even as reads, because the signed-in token lacked `admin:org`. Whether `members_can_create_repositories` and the two granular flags can be sent together is untested.
 - Whether the four-field private-repository fork body is accepted while `run_workflows_from_fork_pull_requests` is false.
-- Whether the repository `selected-actions` call is accepted while the organization policy is enforced. The script reads the allowlist back after the call; if the call or the check fails, it reports an error that the repository may block its own CI and prints the command that resets it to `allowed_actions=all`.
 - How the organization Actions policy treats the organization's other (private) repository. The restrictions apply organization-wide, and `patterns_allowed` is documented as applying to public repositories, so a private repository's workflows that use actions outside the allowlist may stop running. After `--apply`, check one workflow run in each other repository.
 - The exact UI menu wording in the manual steps.

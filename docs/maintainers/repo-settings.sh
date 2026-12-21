@@ -182,8 +182,10 @@ upsert_ruleset() {
 # Docs: https://docs.github.com/rest/repos/repos#update-a-repository
 # squash_merge_commit_message COMMIT_MESSAGES keeps each commit's Signed-off-by
 # line in the squash commit body; PR_TITLE alone would drop the DCO trail.
+# Web sign-off is set by org-settings.sh; once the org enforces it, the API
+# rejects the repo field with HTTP 422.
 repo_options() {
-  api PATCH "repos/${REPO}" '{"allow_squash_merge":true,"allow_merge_commit":false,"allow_rebase_merge":false,"allow_auto_merge":false,"allow_update_branch":true,"delete_branch_on_merge":true,"squash_merge_commit_title":"PR_TITLE","squash_merge_commit_message":"COMMIT_MESSAGES","has_wiki":false,"has_projects":false,"has_issues":true,"web_commit_signoff_required":true}'
+  api PATCH "repos/${REPO}" '{"allow_squash_merge":true,"allow_merge_commit":false,"allow_rebase_merge":false,"allow_auto_merge":false,"allow_update_branch":true,"delete_branch_on_merge":true,"squash_merge_commit_title":"PR_TITLE","squash_merge_commit_message":"COMMIT_MESSAGES","has_wiki":false,"has_projects":false,"has_issues":true}'
 }
 
 # The REST update call has no Discussions field, so use GraphQL updateRepository.
@@ -204,10 +206,8 @@ discussions() {
 # --- Actions -----------------------------------------------------------------
 # Docs: https://docs.github.com/rest/actions/permissions#set-github-actions-permissions-for-a-repository
 # sha_pinning_required makes GitHub reject any action not pinned to a full SHA.
-# allowed_actions selected matches the organization policy (org-settings.sh). The
-# API has no "inherit" value: a repository setting is its own and the organization
-# policy applies on top, the stricter of the two winning. Setting both keeps the
-# repository safe if it is ever moved or the organization policy is loosened.
+# allowed_actions selected matches the organization policy (org-settings.sh), and
+# keeps the repository restricted if it is ever moved or the org policy loosened.
 actions_permissions() {
   if [[ "${APPLY}" -eq 1 ]]; then
     if PRIOR_PERMS="$(gh api -H "X-GitHub-Api-Version: ${API_VERSION}" "repos/${REPO}/actions/permissions" --jq '"-F enabled=\(.enabled) -f allowed_actions=\(.allowed_actions) -F sha_pinning_required=\(.sha_pinning_required)"')"; then
@@ -223,9 +223,9 @@ actions_permissions() {
 
 # Docs: https://docs.github.com/rest/actions/permissions#set-allowed-actions-and-reusable-workflows-for-a-repository
 # Needs allowed_actions=selected first. patterns_allowed applies to public repositories.
-# The previous step left the repository on "selected", so if this call or the
-# check after it fails, the repository blocks its own CI until it is fixed or
-# reset to its prior value. Never treat a failure here as ignorable.
+# While the org selects actions, the repo inherits the org allowlist and the PUT
+# is skipped. If the list in force fails the check, the repository blocks its own
+# CI until it is fixed or reset. Never treat a failure here as ignorable.
 allowed_actions() {
   local current pattern missing=0
   if [[ "${APPLY}" -eq 0 ]]; then
@@ -238,7 +238,11 @@ allowed_actions() {
     echo "  ${REPO} was not switched to selected actions by this run; check Settings > Actions > General." >&2
     return 1
   fi
-  if ! api PUT "repos/${REPO}/actions/permissions/selected-actions" "{\"github_owned_allowed\":true,\"verified_allowed\":false,\"patterns_allowed\":$(patterns_json)}"; then
+  # When the org already selects actions, the repo inherits the org allowlist and
+  # the repo PUT answers 409; the read-back below still checks what is in force.
+  if [[ "$(gh api -H "X-GitHub-Api-Version: ${API_VERSION}" "orgs/${OWNER}/actions/permissions" --jq .allowed_actions 2>/dev/null)" == "selected" ]]; then
+    echo "  the organization sets the allowlist; checking the one in force"
+  elif ! api PUT "repos/${REPO}/actions/permissions/selected-actions" "{\"github_owned_allowed\":true,\"verified_allowed\":false,\"patterns_allowed\":$(patterns_json)}"; then
     actions_lockout_warning "the allowlist PUT failed"
     return 1
   fi
@@ -261,7 +265,7 @@ allowed_actions() {
 
 actions_lockout_warning() {
   {
-    echo "  ERROR: ${1}. ${REPO} is now set to selected actions with no verified allowlist,"
+    echo "  ERROR: ${1}. ${REPO} is now set to selected actions with no verified allowlist (its own or the organization's),"
     echo "  so its own CI is likely blocked. Fix the cause and re-run, or restore the prior policy with:"
     if [[ -n "${PRIOR_PERMS}" ]]; then
       echo "    gh api --method PUT repos/${REPO}/actions/permissions ${PRIOR_PERMS}"
@@ -315,7 +319,8 @@ dependabot_security_updates() {
 #       https://docs.github.com/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository
 # Affects releases published after it is on. UNVERIFIED: availability on a Free org.
 immutable_releases() {
-  if [[ "${APPLY}" -eq 1 ]] && gh api -H "X-GitHub-Api-Version: ${API_VERSION}" "repos/${REPO}/immutable-releases" >/dev/null 2>&1; then
+  # The check answers 200 with {"enabled":false} when off, so read the field.
+  if [[ "${APPLY}" -eq 1 ]] && [[ "$(gh api -H "X-GitHub-Api-Version: ${API_VERSION}" "repos/${REPO}/immutable-releases" --jq .enabled 2>/dev/null)" == "true" ]]; then
     echo "  already enabled"
     return 0
   fi
