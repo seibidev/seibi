@@ -16,6 +16,9 @@
 # GraphQL schema (https://docs.github.com/public/fpt/schema.docs.graphql).
 # Each call below carries its REST docs URL. Anything not confirmed is marked
 # UNVERIFIED.
+#
+# Labels are synced from .github/labels.yml, and labels not in the file are
+# deleted on --apply (each is printed first).
 set -euo pipefail
 
 REPO="seibidev/seibi"
@@ -348,25 +351,94 @@ tag_ruleset() {
   upsert_ruleset "release tags" '{"name":"release tags","target":"tag","enforcement":"active","bypass_actors":[{"actor_id":1,"actor_type":"OrganizationAdmin","bypass_mode":"always"}],"conditions":{"ref_name":{"include":["refs/tags/v*"],"exclude":[]}},"rules":[{"type":"creation"},{"type":"update","parameters":{"update_allows_fetch_and_merge":false}},{"type":"deletion"},{"type":"non_fast_forward"}]}'
 }
 
-# --- Labels used by .github/dependabot.yml (existing labels are never changed) --
-labels() {
-  local spec label color desc existing=""
-  if [[ "${APPLY}" -eq 1 ]]; then
-    existing="$(gh label list --repo "${REPO}" --limit 200 --json name --jq '.[].name')" || return 1
-  fi
-  for spec in "dependencies|0366d6|Dependency updates" "go|00add8|Go code" "ci|ededed|CI and workflows"; do
-    label="${spec%%|*}"
-    color="${spec#*|}"
-    desc="${color#*|}"
-    color="${color%%|*}"
-    if [[ "${APPLY}" -eq 0 ]]; then
-      echo "  create label ${label} (${color}, '${desc}') in ${REPO} unless it exists"
-    elif grep -Fixq -- "${label}" <<<"${existing}"; then
-      echo "  label ${label} exists, left as is"
-    else
-      gh label create "${label}" --repo "${REPO}" --color "${color}" --description "${desc}" >/dev/null || return 1
+# --- Labels: synced from .github/labels.yml ----------------------------------
+# Docs: https://docs.github.com/rest/issues/labels
+# The file is the source of truth. Apply creates missing labels, updates color
+# or description when they differ, and deletes every label not in the file
+# (GitHub's defaults too). Deleting a label removes it from all issues and
+# pull requests, so every deletion is printed before it happens.
+LABELS_FILE="${LABELS_FILE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/.github/labels.yml}"
+SEP=$'\037'
+
+# read_labels_file: prints name<SEP>color<SEP>description per label. Accepts only
+# the one-line shape documented in labels.yml and fails on anything else.
+read_labels_file() {
+  local re='^[[:space:]]*-[[:space:]]*\{[[:space:]]*name:[[:space:]]*"([^"]+)",[[:space:]]*color:[[:space:]]*"([0-9A-Fa-f]{6})",[[:space:]]*description:[[:space:]]*"([^"]*)"[[:space:]]*\}[[:space:]]*$'
+  local line n=0 seen=""
+  [[ -r "${LABELS_FILE}" ]] || { echo "  cannot read ${LABELS_FILE}" >&2; return 1; }
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    [[ "${line}" =~ ^[[:space:]]*(#.*)?$ || "${line}" == "labels:" ]] && continue
+    if [[ ! "${line}" =~ ${re} ]]; then
+      echo "  ${LABELS_FILE}: line not in the expected shape: ${line}" >&2
+      return 1
     fi
-  done
+    if [[ "${#BASH_REMATCH[3]}" -gt 100 ]]; then
+      echo "  description over 100 characters: ${BASH_REMATCH[1]}" >&2
+      return 1
+    fi
+    if grep -Fixq -- "${BASH_REMATCH[1]}" <<<"${seen}"; then
+      echo "  duplicate label: ${BASH_REMATCH[1]}" >&2
+      return 1
+    fi
+    seen="${seen}${BASH_REMATCH[1]}"$'\n'
+    printf '%s%s%s%s%s\n' "${BASH_REMATCH[1]}" "${SEP}" "${BASH_REMATCH[2]}" "${SEP}" "${BASH_REMATCH[3]}"
+    n=$((n + 1))
+  done <"${LABELS_FILE}"
+  [[ "${n}" -gt 0 ]] || { echo "  no labels found in ${LABELS_FILE}; refusing to delete everything" >&2; return 1; }
+}
+
+labels() {
+  local wanted name color desc ename ecolor edesc existing="" line match="" to_delete="" lc_color
+  wanted="$(read_labels_file)" || return 1
+  if [[ "${APPLY}" -eq 0 ]]; then
+    while IFS="${SEP}" read -r name color desc; do
+      echo "  ensure label '${name}' (${color}, '${desc}'): create if missing, update if color or description differ"
+    done <<<"${wanted}"
+    echo "  delete every label in ${REPO} that is not one of the $(grep -c . <<<"${wanted}") above (apply lists each before deleting)"
+    return 0
+  fi
+  existing="$(gh label list --repo "${REPO}" --limit 500 --json name,color,description --jq ".[] | [.name, .color, .description] | join(\"${SEP}\")")" || return 1
+
+  # Deletions first, listed before any change is made.
+  while IFS="${SEP}" read -r ename ecolor edesc; do
+    [[ -n "${ename}" ]] || continue
+    if ! cut -d"${SEP}" -f1 <<<"${wanted}" | grep -Fixq -- "${ename}"; then
+      to_delete="${to_delete}${ename}"$'\n'
+    fi
+  done <<<"${existing}"
+  if [[ -n "${to_delete}" ]]; then
+    echo "  labels not in ${LABELS_FILE}, to be deleted (removed from every issue and pull request):"
+    while IFS= read -r name; do
+      [[ -n "${name}" ]] && echo "    - ${name}"
+    done <<<"${to_delete}"
+    while IFS= read -r name; do
+      [[ -n "${name}" ]] || continue
+      echo "  deleting label '${name}'"
+      gh label delete "${name}" --repo "${REPO}" --yes >/dev/null || return 1
+    done <<<"${to_delete}"
+  else
+    echo "  no labels to delete"
+  fi
+
+  while IFS="${SEP}" read -r name color desc; do
+    match=""
+    while IFS="${SEP}" read -r ename ecolor edesc; do
+      if [[ "$(tr '[:upper:]' '[:lower:]' <<<"${ename}")" == "$(tr '[:upper:]' '[:lower:]' <<<"${name}")" ]]; then
+        match=1
+        break
+      fi
+    done <<<"${existing}"
+    lc_color="$(tr '[:upper:]' '[:lower:]' <<<"${color}")"
+    if [[ -z "${match}" ]]; then
+      echo "  creating label '${name}'"
+      gh label create "${name}" --repo "${REPO}" --color "${color}" --description "${desc}" >/dev/null || return 1
+    elif [[ "${ename}" != "${name}" || "$(tr '[:upper:]' '[:lower:]' <<<"${ecolor}")" != "${lc_color}" || "${edesc}" != "${desc}" ]]; then
+      echo "  updating label '${name}'"
+      gh label edit "${ename}" --repo "${REPO}" --name "${name}" --color "${color}" --description "${desc}" >/dev/null || return 1
+    else
+      echo "  label '${name}' is up to date"
+    fi
+  done <<<"${wanted}"
 }
 
 step "Repository options: squash only, delete branch on merge, wiki and projects off" repo_options
@@ -384,7 +456,7 @@ step "Dependabot security updates" dependabot_security_updates
 step "Immutable releases" immutable_releases
 step "Ruleset: main" main_ruleset
 step "Ruleset: v* tags" tag_ruleset
-step "Labels for Dependabot" labels
+step "Labels: sync from .github/labels.yml" labels
 
 echo
 cat <<'MANUAL'

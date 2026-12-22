@@ -1,0 +1,64 @@
+name: New check request
+description: Propose a check that comes from a provider's well-architected framework.
+labels: ["new-check", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Seibi checks come from a provider's own framework. Name the framework practice the check is based on.
+  - type: input
+    id: framework
+    attributes:
+      label: Framework
+      description: The framework the check comes from, for example the AWS Well-Architected Framework.
+    validations:
+      required: true
+  - type: dropdown
+    id: pillar
+    attributes:
+      label: Pillar
+      options:
+        - Security
+        - Reliability
+        - Operational excellence
+        - Performance efficiency
+        - Cost optimization
+        - Sustainability
+        - Other or not applicable
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: Provider
+      description: For example AWS.
+    validations:
+      required: true
+  - type: input
+    id: rule-reference
+    attributes:
+      label: Rule reference
+      description: The practice ID or a link to the framework text this check is based on.
+    validations:
+      required: true
+  - type: textarea
+    id: intent
+    attributes:
+      label: Intent
+      description: What the check should tell the user, and why it matters.
+    validations:
+      required: true
+  - type: textarea
+    id: detection
+    attributes:
+      label: How to detect it
+      description: Which provider API calls show the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: false-positives
+    attributes:
+      label: False positives
+      description: When the check could fire on a setup that is fine.
+    validations:
+      required: false

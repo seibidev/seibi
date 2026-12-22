@@ -1,0 +1,43 @@
+name: Bug report
+description: Seibi does something it should not, or fails to do something it should.
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report security vulnerabilities here. Use the private reporting link on the issue chooser or see SECURITY.md.
+        Remove account IDs, ARNs and any other cloud account details from what you paste.
+  - type: input
+    id: version
+    attributes:
+      label: Seibi version
+      description: The release you ran, or the commit if you built from source.
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you ran and what you saw.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The exact commands and flags, so someone else can run them.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Operating system, architecture and provider, for example "macOS arm64, AWS".
+    validations:
+      required: false

@@ -25,7 +25,7 @@ docs/maintainers/repo-settings.sh --apply    # applies to seibidev/seibi
 docs/maintainers/repo-settings.sh --repo owner/name
 ```
 
-The dry runs make no network call. `--apply` needs the `gh` CLI, signed in as an owner. Both scripts are safe to run again: each call sets a value, and rulesets are updated by name. A failed step is reported at the end and does not stop the others.
+The dry runs make no network call. `repo-settings.sh --apply` also deletes every label that is not in `.github/labels.yml` (GitHub's defaults such as `duplicate`, `invalid`, `wontfix` included), which removes it from every issue and pull request; it prints each deletion before it happens. `--apply` needs the `gh` CLI, signed in as an owner. Both scripts are safe to run again: each call sets a value, and rulesets are updated by name. A failed step is reported at the end and does not stop the others.
 
 ## Organization settings (`org-settings.sh`)
 
@@ -76,8 +76,8 @@ The menu wording above is from memory of the GitHub UI and was not re-checked ag
 | Immutable releases | on | A published release's tag and assets cannot be changed or deleted; the release title and notes can still be edited. Applies to releases published after it is on. |
 | Ruleset `main protection` | see below | |
 | Ruleset `release tags` | see below | |
-| Labels | `dependencies`, `go`, `ci` | `.github/dependabot.yml` uses them. Existing labels are left as they are. |
-| Dependabot docker updates | not yet | Dependabot needs a Dockerfile in the repository. Add the `docker` ecosystem entry (weekly, grouped, 7-day cooldown, labels `dependencies` and `docker`) and the `docker` label with the first Dockerfile. |
+| Labels | the set in `.github/labels.yml`; labels not in the file are deleted | One source of truth. See "Labels and triage" below. |
+| Dependabot docker updates | not yet | Dependabot needs a Dockerfile in the repository. Add the `docker` ecosystem entry (weekly, grouped, 7-day cooldown, labels `dependencies` and `docker`) and the `docker` label in `.github/labels.yml` with the first Dockerfile. |
 
 ### Ruleset `main protection`
 
@@ -101,6 +101,28 @@ Two switches are off by default. Set them in the environment to turn them on:
 ### Ruleset `release tags`
 
 Applies to `refs/tags/v*`. Creation, update, deletion and non-fast-forward updates are restricted. The organization owner can bypass, because someone has to create the tag for a release. The `GITHUB_TOKEN` of a workflow cannot create these tags. Immutable releases protect a tag once its release is published.
+
+## Labels and triage
+
+`.github/labels.yml` is the label set. `repo-settings.sh --apply` creates missing labels, updates a label whose color or description differs, and deletes labels that are not in the file. One label per line, in the shape the file's header describes; the script stops on a line it cannot read. To add a label, add a line and re-run the script. Every label named in `.github/dependabot.yml` must be in the file, or Dependabot cannot apply it.
+
+| Group | Labels | Meaning |
+|---|---|---|
+| Type | `bug`, `enhancement`, `new-check`, `documentation`, `question` | What kind of issue it is. The issue forms set `bug`, `new-check` or `enhancement`. |
+| Area | `area/engine`, `area/collector`, `area/catalog`, `area/cli`, `area/ci`, `area/docs` | Which part of the project it touches. Dependabot's GitHub Actions updates get `area/ci`. |
+| Provider | `provider/aws` | Which cloud provider. Add one `provider/<name>` line per provider when it is supported. |
+| Status | `needs-triage`, `needs-info`, `accepted`, `blocked` | Where it stands; see below. |
+| Community | `good first issue`, `help wanted` | Set by hand on accepted issues that suit an outside contributor. |
+| Special | `security`, `dependencies`, `ai-assisted`, `go` | `dependencies` and `go` are set by Dependabot on its pull requests. `ai-assisted` is set by hand when the author ticks the AI box in the pull request template. `security` marks hardening work or a fixed vulnerability; reports of an unfixed vulnerability never belong in a public issue. |
+
+Status labels, in triage:
+
+- `needs-triage`: every issue form adds it. It means the maintainer has not read the issue yet. Remove it once you have.
+- `needs-info`: the issue lacks what is needed to act on it. Ask the question in a comment and add this label; it comes off when the reporter answers.
+- `accepted`: confirmed, in scope, and open for work. Replace `needs-triage` with it.
+- `blocked`: accepted but waiting on something else, for example an upstream change or another issue. Say what it waits on in a comment.
+
+Nothing applies or removes these labels automatically. Auto-labeling workflows are not set up: labeling from an issue or pull request body needs a `pull_request_target` workflow, which the project avoids for now.
 
 ## What needs an organization owner
 

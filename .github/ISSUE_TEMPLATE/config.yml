@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or idea
+    url: https://github.com/seibidev/seibi/discussions
+    about: Ask how Seibi works or float an idea in GitHub Discussions.
+  - name: Security vulnerability
+    url: https://github.com/seibidev/seibi/security/advisories/new
+    about: Report privately through GitHub private vulnerability reporting. Do not open a public issue. See SECURITY.md.
