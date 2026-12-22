@@ -9,7 +9,7 @@ Both are dry runs by default and both need an organization owner.
 
 ## Order
 
-1. Sign in with `gh auth login`, then add the scope the organization Actions calls need: `gh auth refresh -h github.com -s admin:org`.
+1. Sign in with `gh auth login`, then add the scope the organization Actions calls need: `gh auth refresh -h github.com -s admin:org`. Drop it again after step 2 (`gh auth refresh -h github.com -r admin:org`); step 4 does not need it.
 2. `docs/maintainers/org-settings.sh`, read the output, then `docs/maintainers/org-settings.sh --apply`.
 3. Do the manual organization steps the script prints (listed below).
 4. `docs/maintainers/repo-settings.sh`, read the output, then `docs/maintainers/repo-settings.sh --apply`.
@@ -68,7 +68,7 @@ The menu wording above is from memory of the GitHub UI and was not re-checked ag
 | Wiki, Projects | off | Docs live in the repo. |
 | Discussions | on | Questions go there, not into issues. Set through GraphQL, because the REST update call has no field for it. |
 | Actions token | read-only, cannot approve pull requests | Workflows ask for more per job. |
-| Actions policy | selected actions only, full commit SHA required; the allowlist is the organization's | GitHub rejects any action that is not allowed or not pinned. While the organization selects actions, the repository inherits its allowlist and GitHub refuses a repository copy (HTTP 409), so the script only reads the list in force back and checks it. Web commit sign-off is inherited the same way from the organization. |
+| Actions policy | selected actions only, full commit SHA required; the allowlist is the organization's | GitHub rejects any action that is not allowed or not pinned. While the organization selects actions, the repository inherits its allowlist and GitHub refuses a repository copy (HTTP 409), so the script accepts that 409 (any other failure marks the step FAILED and the run exits non-zero) and reads the list in force back and checks it, with no `admin:org` scope. Web commit sign-off is inherited the same way from the organization. |
 | Fork pull request workflows | approval required for all outside contributors | A maintainer reads the diff, especially anything under `.github/workflows/`, before CI runs. |
 | Secret scanning, push protection | on | Catches leaked credentials before and after a push. Non-provider patterns are requested too, but stay off on a Free organization (seen 2026-12-21: the call succeeds and the status reads disabled). |
 | Private vulnerability reporting | on | Matches `SECURITY.md`. |
@@ -127,7 +127,7 @@ Nothing applies or removes these labels automatically. Auto-labeling workflows a
 ## What needs an organization owner
 
 - Rulesets, Actions permissions and security settings need repository admin.
-- Everything in `org-settings.sh` needs an owner, and the organization Actions calls need the `admin:org` token scope.
+- Everything in `org-settings.sh` needs an owner, and the organization Actions calls need the `admin:org` token scope. `repo-settings.sh` does not need it: drop the scope after `org-settings.sh`.
 - The bypass actor is `OrganizationAdmin`, so only owners can bypass.
 
 ## What the API cannot do (repository)

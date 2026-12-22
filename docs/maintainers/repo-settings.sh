@@ -226,13 +226,15 @@ actions_permissions() {
 
 # Docs: https://docs.github.com/rest/actions/permissions#set-allowed-actions-and-reusable-workflows-for-a-repository
 # Needs allowed_actions=selected first. patterns_allowed applies to public repositories.
-# While the org selects actions, the repo inherits the org allowlist and the PUT
-# is skipped. If the list in force fails the check, the repository blocks its own
-# CI until it is fixed or reset. Never treat a failure here as ignorable.
+# While the org selects actions, the repo inherits the org allowlist and GitHub
+# refuses the PUT (409 Conflict); that is accepted and the read-back checks the list in
+# force. No admin:org scope is needed. If the list in force fails the check, the
+# repository blocks its own CI until it is fixed or reset. Never treat a failure here as ignorable.
 allowed_actions() {
   local current pattern missing=0
   if [[ "${APPLY}" -eq 0 ]]; then
     api PUT "repos/${REPO}/actions/permissions/selected-actions" "{\"github_owned_allowed\":true,\"verified_allowed\":false,\"patterns_allowed\":$(patterns_json)}"
+    echo "  the PUT may be refused with 409 when the organization owns the allowlist; apply then reads the list in force and the read-back decides"
     echo "  gh api repos/${REPO}/actions/permissions/selected-actions   (apply checks github_owned_allowed true, verified_allowed false and all ${#ALLOWED_PATTERNS[@]} patterns)"
     return 0
   fi
@@ -241,13 +243,18 @@ allowed_actions() {
     echo "  ${REPO} was not switched to selected actions by this run; check Settings > Actions > General." >&2
     return 1
   fi
-  # When the org already selects actions, the repo inherits the org allowlist and
-  # the repo PUT answers 409; the read-back below still checks what is in force.
-  if [[ "$(gh api -H "X-GitHub-Api-Version: ${API_VERSION}" "orgs/${OWNER}/actions/permissions" --jq .allowed_actions 2>/dev/null)" == "selected" ]]; then
-    echo "  the organization sets the allowlist; checking the one in force"
-  elif ! api PUT "repos/${REPO}/actions/permissions/selected-actions" "{\"github_owned_allowed\":true,\"verified_allowed\":false,\"patterns_allowed\":$(patterns_json)}"; then
-    actions_lockout_warning "the allowlist PUT failed"
-    return 1
+  # While the org selects actions, the repo PUT answers 409 "already set at the
+  # organization" and only that answer means inherited; the read-back below decides.
+  local body put_out
+  body="{\"github_owned_allowed\":true,\"verified_allowed\":false,\"patterns_allowed\":$(patterns_json)}"
+  if ! put_out="$(printf '%s' "${body}" | gh api --method PUT -H "X-GitHub-Api-Version: ${API_VERSION}" "repos/${REPO}/actions/permissions/selected-actions" --input - 2>&1 >/dev/null)"; then
+    if [[ "${put_out}" == *"already set at the organization"* && ( "${put_out}" == *"(Conflict)"* || "${put_out}" == *"HTTP 409"* ) ]]; then
+      echo "  the organization sets the allowlist; checking the one in force"
+    else
+      echo "  ${put_out}" >&2
+      actions_lockout_warning "the allowlist PUT failed"
+      return 1
+    fi
   fi
   if ! current="$(gh api -H "X-GitHub-Api-Version: ${API_VERSION}" "repos/${REPO}/actions/permissions/selected-actions" --jq '"github_owned_allowed=\(.github_owned_allowed)", "verified_allowed=\(.verified_allowed)", (.patterns_allowed[]?)')"; then
     actions_lockout_warning "the allowlist could not be read back"
